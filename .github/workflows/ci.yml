@@ -1,0 +1,119 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# CI (Continuous Integration, непрерывная интеграция) — автоматическая проверка.
+#
+# Что делает: на каждый Pull Request в main и на каждое обновление main GitHub
+# запускает чистую виртуальную машину Windows, скачивает код, собирает решение
+# в конфигурации Release, запускает все тесты и считает покрытие кода тестами.
+#
+# Где смотреть результат:
+#   • в PR — блок проверок внизу страницы: ✅ build-and-test или ❌ (Details → лог);
+#   • вкладка Actions репозитория → нужный запуск → Summary — отчёт о покрытии.
+#
+# Пока в корне репозитория нет решения (.slnx или .sln), сборка и тесты
+# пропускаются, а проверка считается пройденной. Так задумано: решение
+# появится в PR со скелетом (README, раздел 8.1).
+#
+# Менять в файле нужно только COVERAGE_TARGET, если вы пара (см. ниже).
+#
+# Документация:
+#   • GitHub Actions:          https://docs.github.com/ru/actions
+#   • Действие setup-dotnet:   https://github.com/actions/setup-dotnet
+#   • dotnet test:             https://learn.microsoft.com/ru-ru/dotnet/core/tools/dotnet-test
+#   • Покрытие кода в .NET:    https://learn.microsoft.com/ru-ru/dotnet/core/testing/unit-testing-code-coverage
+#   • ReportGenerator:         https://github.com/danielpalme/ReportGenerator
+# ─────────────────────────────────────────────────────────────────────────────
+
+name: CI
+
+# Когда запускать: PR в main, обновление main (после слияния PR)
+# и вручную: Actions → CI → Run workflow.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Workflow только читает код и ничего не меняет в репозитории.
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    # Имя проверки. Его выбирают в ruleset protect-main → Require status checks.
+    name: build-and-test
+
+    # Windows-раннер собирает и консольные проекты, и WPF/WinForms.
+    runs-on: windows-latest
+
+    # Команды пишутся на bash: Git Bash уже установлен на Windows-раннере.
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      # Цель по покрытию строк проекта Core, в процентах: соло — 70, ПАРА — ПОСТАВЬТЕ 80.
+      # Если покрытие ниже цели, в Summary появится предупреждение (сборка не падает).
+      COVERAGE_TARGET: 70
+      # Убрать приветствие и телеметрию dotnet из логов.
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      # 1. Скачать код ветки PR на виртуальную машину.
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # 2. Найти файл решения в корне репозитория. Нет решения — остальные шаги пропускаются.
+      - name: Find solution
+        id: solution
+        run: |
+          file=$(ls *.slnx *.sln 2>/dev/null | head -n 1 || true)
+          if [ -z "$file" ]; then
+            echo "Решение ещё не создано (нет .slnx или .sln в корне) — сборка и тесты пропущены."
+          else
+            echo "Найдено решение: $file"
+            echo "file=$file" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 3. Установить .NET 10 SDK.
+      - name: Setup .NET 10
+        if: steps.solution.outputs.file != ''
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      # 4. Собрать решение в Release. Ошибка компиляции — красный ❌.
+      - name: Build
+        if: steps.solution.outputs.file != ''
+        run: dotnet build "${{ steps.solution.outputs.file }}" --configuration Release
+
+      # 5. Запустить все тесты и собрать данные о покрытии (пакет coverlet.collector
+      #    уже есть в шаблонах xunit и nunit). Хотя бы один упавший тест — красный ❌.
+      - name: Test
+        if: steps.solution.outputs.file != ''
+        run: >-
+          dotnet test "${{ steps.solution.outputs.file }}" --no-build --configuration Release
+          --collect:"XPlat Code Coverage" --results-directory TestResults
+
+      # 6. Построить отчёт о покрытии (ReportGenerator из файла dotnet-tools.json)
+      #    и вывести его в Summary запуска. Этот шаг не валит сборку.
+      - name: Coverage report
+        if: steps.solution.outputs.file != ''
+        run: |
+          if ! ls TestResults/*/coverage.cobertura.xml >/dev/null 2>&1; then
+            echo "::warning title=Покрытие::Данные о покрытии не найдены. Проверьте, что в тестовом проекте есть пакет coverlet.collector."
+            exit 0
+          fi
+          if [ ! -f dotnet-tools.json ] && [ ! -f .config/dotnet-tools.json ]; then
+            echo "::warning title=Покрытие::Нет файла dotnet-tools.json из шаблона — отчёт о покрытии не построен."
+            exit 0
+          fi
+          dotnet tool restore
+          dotnet reportgenerator -reports:"TestResults/*/coverage.cobertura.xml" -targetdir:coverage-report -reporttypes:"TextSummary;MarkdownSummaryGithub"
+          cat coverage-report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+          line=$(grep -m 1 'Line coverage:' coverage-report/Summary.txt | grep -oE '[0-9]+([.,][0-9]+)?' | head -n 1 | tr ',' '.')
+          echo "Покрытие строк Core: ${line}% (цель: ${COVERAGE_TARGET}%)"
+          if awk -v a="$line" -v b="$COVERAGE_TARGET" 'BEGIN { exit !(a < b) }'; then
+            echo "::warning title=Покрытие ниже цели::Покрытие строк ${line}% при цели ${COVERAGE_TARGET}%. Допишите тесты бизнес-логики Core."
+          fi
