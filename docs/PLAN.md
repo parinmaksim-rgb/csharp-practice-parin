@@ -1,4 +1,3 @@
-cat << 'EOF' > docs/PLAN.md
 # План практики: Smart Coffee POS
 
 - **Формат:** соло
