@@ -1,179 +1,130 @@
-# Архитектура: <Название проекта>
+# Архитектура решения: Smart Coffee POS
 
-<!--
-  КАК ЗАПОЛНЯТЬ
-  1. Коротко: 1–2 страницы текста плюс диаграммы. Каждый раздел — несколько предложений или таблица.
-  2. Диаграммы Mermaid: соло ≥ 2, пара ≥ 3. Они должны соответствовать РЕАЛЬНОМУ коду:
-     изменили классы — обновите диаграмму в том же PR.
-  3. Ниже диаграммы нарисованы для учебной темы «Библиотека». Замените их своими.
-     Проверить синтаксис можно на https://mermaid.live.
-  4. На защите вы объясняете каждый класс и каждую стрелку. ИИ помогает, но отвечаете вы.
--->
+## 1. Структура решения и правило зависимостей
 
-## 1. Обзор
+Решение строится по слоистой архитектуре с чётким направлением зависимостей внутрь доменного ядра:
 
-<!-- 2–4 предложения: что делает приложение и как устроено в целом. -->
+- SmartCoffeePos.slnx
+  - src/
+    - SmartCoffeePos.Core/        # Доменная модель, сервисы расчёта, контракты и хранилище/отчёты
+      - Domain/                 # Заказ, позиции, статусы, акции, промокоды, бонусный счёт, возвраты
+      - Services/               # Движок цен/скидок, промокоды, бонусы, возвраты, сводки
+      - Storage/                # Интерфейсы и реализация хранения/загрузки данных и отчётов
+    - SmartCoffeePos.App/         # Консольный интерфейс кассира, форматирование чека и ввод-вывод
+  - tests/
+    - SmartCoffeePos.Tests/
+      - Unit/                   # Модульные тесты сущностей, правил скидок, округлений и возвратов
+      - Scenarios/              # Сквозные и граничные сценарии (TS-01..TS-12)
 
-<описание>
+Правило зависимостей:
+- SmartCoffeePos.Core не зависит от SmartCoffeePos.App (никакого Console, UI или ввода-вывода внутри ядра).
+- SmartCoffeePos.Core не обращается напрямую к DateTime.Now, DateTime.UtcNow или DateTimeOffset.Now — текущее время передаётся через абстракцию TimeProvider.
+- SmartCoffeePos.App зависит от SmartCoffeePos.Core, отвечает за пользовательский диалог, валидацию консольного ввода и вывод чеков/отчётов.
+- SmartCoffeePos.Tests зависит от SmartCoffeePos.Core и при необходимости от SmartCoffeePos.App.
 
-## 2. Структура решения
+## 2. Диаграмма классов (Mermaid)
 
-| Проект | Тип | Ответственность | Зависит от |
-|---|---|---|---|
-| `<Project>.Core` | classlib | Бизнес-логика: модели, правила, сервисы, интерфейсы | — |
-| `<Project>.App` | console / wpf / … | Ввод-вывод, меню, вызов сервисов Core | `Core` |
-| `<Project>.Tests` | xunit / nunit | Модульные и сценарные тесты | `Core` |
-
-**Правило зависимостей:** `Core` ни от чего не зависит и не использует `Console`, UI и сеть. `App` и `Tests` зависят от `Core`, а не друг от друга.
-
-## 3. Компоненты
-
-```mermaid
-flowchart LR
-    User(["Пользователь"]) --> Menu
-    subgraph App["Library.App — интерфейс"]
-        Menu["ConsoleMenu"]
-    end
-    subgraph Core["Library.Core — бизнес-логика"]
-        Service["LoanService"]
-        Domain["Domain: Book, Reader, Loan"]
-        Ports["Интерфейсы: ILoanRepository, TimeProvider"]
-        Storage["Storage: JsonLoanRepository"]
-    end
-    Tests["Library.Tests"] --> Service
-    Menu --> Service
-    Service --> Domain
-    Service --> Ports
-    Storage -. реализует .-> Ports
-```
-
-## 4. Модель предметной области
-
-```mermaid
 classDiagram
-    class Book {
-        +string Isbn
-        +string Title
-        +int CopiesAvailable
+    class OrderStatus {
+        <<enumeration>>
+        Draft
+        Open
+        Paid
+        Issued
+        Cancelled
     }
-    class Reader {
-        +string Id
-        +string Name
-    }
-    class Loan {
-        <<record>>
+
+    class Order {
         +Guid Id
-        +string Isbn
-        +string ReaderId
-        +DateTimeOffset DueAt
-        +IsOverdue(DateTimeOffset now) bool
+        +OrderStatus Status
+        +IReadOnlyList~OrderItem~ Items
+        +AddItem(MenuItem item, int quantity)
+        +RemoveItem(Guid itemId)
+        +Open()
+        +MarkPaid()
+        +MarkIssued()
+        +Cancel()
     }
-    class ILoanRepository {
+
+    class OrderItem {
+        +Guid Id
+        +string MenuItemId
+        +string Name
+        +string Category
+        +decimal UnitPrice
+        +int Quantity
+        +decimal LineSubtotal()
+    }
+
+    class PricingEngine {
+        -TimeProvider _timeProvider
+        +PricingResult Calculate(Order order, PromoCode? promo, LoyaltyAccount? loyalty, IReadOnlyList~PromotionRule~ rules)
+    }
+
+    class RefundService {
+        +RefundResult ProcessRefund(Order order, IReadOnlyDictionary~Guid, int~ itemsToReturn, LoyaltyAccount? loyalty)
+    }
+
+    class ReportService {
+        +ShiftSummary BuildSummary(IReadOnlyList~Order~ orders, IReadOnlyList~RefundResult~ refunds)
+    }
+
+    class IOrderRepository {
         <<interface>>
-        +Add(Loan loan)
-        +FindByReader(string readerId) IReadOnlyList~Loan~
+        +SaveAll(IReadOnlyList~Order~ orders)
+        +LoadAll() IReadOnlyList~Order~
     }
-    class LoanService {
-        -ILoanRepository repository
-        -TimeProvider clock
-        +Issue(string isbn, string readerId) Loan
-        +Overdue() IEnumerable~Loan~
-    }
-    class LoanLimitExceededException
-    LoanService --> ILoanRepository : хранит выдачи
-    LoanService ..> Loan : создаёт
-    LoanService ..> LoanLimitExceededException : бросает
-    Reader "1" --> "0..3" Loan
-    Book "1" --> "*" Loan
-```
 
-## 5. Ключевой сценарий
+    Order --> OrderStatus
+    Order "1" *-- "0..*" OrderItem
+    PricingEngine ..> Order
+    RefundService ..> Order
+    ReportService ..> Order
+    ReportService ..> RefundService
+    IOrderRepository ..> Order
 
-<!-- Диаграмма последовательности для самой важной истории. Покажите и «счастливый путь», и ошибку. -->
+## 3. Диаграмма последовательности и компонентов (Mermaid)
 
-```mermaid
+flowchart LR
+    ConsoleApp[SmartCoffeePos.App] --> CoreServices[SmartCoffeePos.Core/Services]
+    CoreServices --> CoreDomain[SmartCoffeePos.Core/Domain]
+    CoreServices --> Repo[SmartCoffeePos.Core/Storage]
+    CoreServices --> Clock[TimeProvider]
+    Tests[SmartCoffeePos.Tests] --> CoreDomain
+    Tests --> CoreServices
+    Tests --> Clock
+
 sequenceDiagram
-    actor U as Читатель
-    participant M as ConsoleMenu
-    participant S as LoanService
-    participant R as ILoanRepository
-    U->>M: «Взять книгу»
-    M->>S: Issue(isbn, readerId)
-    S->>R: FindByReader(readerId)
-    R-->>S: активные выдачи
-    alt меньше 3 книг
-        S->>R: Add(loan)
-        S-->>M: Loan
-        M-->>U: «Вернуть до 15.09»
-    else лимит исчерпан
-        S-->>M: LoanLimitExceededException
-        M-->>U: «Лимит — 3 книги»
-    end
-```
+    autonumber
+    actor Cashier as Кассир
+    participant App as SmartCoffeePos.App
+    participant Order as Order
+    participant Pricing as PricingEngine
+    participant Clock as TimeProvider
 
-## 6. Состояния
+    Cashier->>App: Создать заказ и добавить позиции
+    App->>Order: Create / AddItem
+    App->>Order: Open
+    Cashier->>App: Применить промокод и списать бонусы
+    App->>Pricing: Calculate
+    Pricing->>Clock: GetUtcNow
+    Clock-->>Pricing: Текущее время
+    Pricing-->>App: PricingResult
+    App-->>Cashier: Вывод чека и подтверждение оплаты
+    Cashier->>App: Подтвердить оплату
+    App->>Order: MarkPaid
+    Order-->>App: Статус Paid
 
-<!-- Для тем с состояниями (игры, автоматы, заказы, лифты) — диаграмма состояний ключевой сущности.
-     Если состояний нет, раздел можно удалить. -->
+## 4. Обоснование структур данных и паттернов
 
-```mermaid
-stateDiagram-v2
-    [*] --> Available
-    Available --> Loaned: Issue
-    Available --> Reserved: Reserve
-    Reserved --> Loaned: Issue
-    Loaned --> Available: Return
-    Loaned --> Overdue: срок истёк
-    Overdue --> Available: Return + штраф
-```
+- decimal для денег и бонусов: двоичные числа с плавающей точкой дают погрешности на десятичных дробях, а decimal обеспечивает точную десятичную арифметику для сумм, скидок, лимитов списания и возвратов.
+- Явный MidpointRounding.ToEven: фиксирует банковское округление до копеек и бонусных единиц, исключая скрытые расхождения при дробных скидках и возвратах.
+- TimeProvider вместо статических вызовов часов: позволяет использовать TimeProvider.System в приложении и детерминированно подменять время в тестах для проверки активных, досрочных и просроченных промокодов.
+- Инкапсуляция жизненного цикла заказа в Order: переходы статусов (Draft -> Open -> Paid -> Issued / Cancelled) и правила редактирования позиций контролируются методами самой сущности.
+- Разделение сервисов (PricingEngine, RefundService, ReportService): каждая ответственность вынесена в отдельный класс для упрощения поддержки и тестирования.
 
-## 7. Структуры данных и алгоритмы
+## 5. Тестируемость и детерминированность
 
-| Где | Что выбрано | Почему | Сложность |
-|---|---|---|---|
-| <Поиск выдач по читателю> | `Dictionary<string, List<Loan>>` | <быстрый доступ по ключу> | O(1) |
-| <Очередь резерва> | `Queue<string>` | <первым пришёл — первым получил> | O(1) |
-| | | | |
-
-## 8. Паттерны и принципы
-
-| Паттерн | Где | Зачем |
-|---|---|---|
-| Repository | `ILoanRepository` | Подменить хранилище в тестах реализацией в памяти |
-| Strategy | <`IFinePolicy`> | <Разные правила расчёта штрафа без `if` по типу> |
-| Observer (`event`) | <`LoanService.LoanIssued`> | <UI узнаёт о событиях, а Core не зависит от UI> |
-| | | |
-
-## 9. Ошибки и валидация
-
-<!-- Какие собственные исключения есть, где проверяются входные данные, как App показывает ошибки. -->
-
-| Ситуация | Исключение или результат | Что видит пользователь |
-|---|---|---|
-| <Превышен лимит> | `<LoanLimitExceededException>` | <«Лимит — 3 книги»> |
-| | | |
-
-## 10. Тестируемость
-
-| Внешняя зависимость | Абстракция | В тестах |
-|---|---|---|
-| Время | `TimeProvider` | `FakeTimeProvider` |
-| Случайность | <`Random` с seed через конструктор> | <фиксированный seed> |
-| Файлы | <`ILoanRepository`> | <`InMemoryLoanRepository`> |
-
-**Что и как тестируем:** модульные тесты — правила и расчёты в <...>; сценарные тесты — Test Stories на уровне сервисов (`tests/<Project>.Tests/Scenarios/`).
-
-## 11. Решения и компромиссы
-
-| # | Решение | Альтернативы | Почему так |
-|---|---|---|---|
-| 1 | <Храним состояние в JSON> | <SQLite, CSV> | <Без внешних зависимостей, легко читать глазами> |
-| 2 | | | |
-
-## 12. Кто за что отвечает
-
-<!-- Для пары: какие модули и классы чьи. Соло: удалите раздел. -->
-
-| Модуль или класс | Ответственный |
-|---|---|
-| | @<логин> |
+- Отсутствие скрытого глобального состояния в расчётах: PricingEngine и RefundService принимают входные данные и TimeProvider явно и возвращают детерминированный результат.
+- Фиксированный порядок применения скидок: сначала комбо и акция «каждый N-й товар бесплатно», затем промокод с проверкой срока действия через TimeProvider, далее списание бонусов в рамках баланса и лимита, затем начисление новых бонусов на оплаченную деньгами сумму; итог не ниже 0.00m.
+- Связь с требованиями (US-01..US-07 и TS-01..TS-12): модульные тесты проверяют отдельные инварианты и граничные случаи, а сценарные тесты — сквозные цепочки действий.
