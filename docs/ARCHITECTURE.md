@@ -199,3 +199,9 @@ stateDiagram-v2
 |---|---|---|---|
 | 1 | `decimal` и `MidpointRounding.ToEven` для денег и бонусов | `double`, `MidpointRounding.AwayFromZero` | Исключает ошибки округления на дробных суммах и процентах |
 | 2 | `TimeProvider` для проверки срока промокодов | Прямой `DateTime.Now` / `DateTimeOffset.UtcNow` | Делает тесты промокодов воспроизводимыми в любую дату |
+
+## Актуальные компоненты (обновлено под US-05..US-07)
+
+- `SmartCoffeePos.Core.Domain.RefundService` — оформление полных и частичных возвратов, пересчёт бонусов и контроль статуса заказа (`MidpointRounding.ToEven`).
+- `SmartCoffeePos.Core.Domain.OrderOperationLedger` — журнал операций (`OrderOperationKind`, `OrderOperationEntry`), расчёт итоговой суммы и формирование отчёта по заказу (`BuildOrderReport`).
+- `SmartCoffeePos.App.CashierScenarioRunner` — сценарий кассира (`CashierScenarioRequest`), сборка заказа, расчёт скидки/оплаты, вызов `RefundService` и рендер текстового чека.
